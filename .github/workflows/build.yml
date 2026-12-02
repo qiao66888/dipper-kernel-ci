@@ -125,6 +125,10 @@ PY
       - name: 配置内核
         run: |
           cd "$KROOT"
+          if [ -f "$GITHUB_WORKSPACE/device_config" ]; then
+            cp "$GITHUB_WORKSPACE/device_config" "$KROOT/device_config"
+            echo "已把仓库里的 device_config 放进源码根"
+          fi
           DEF="${{ github.event.inputs.defconfig }}"
           if [ "$DEF" = "device_config" ]; then
             echo "请把手机 /proc/config.gz 解压成 device_config 放进源码根目录，或改用 defconfig 名称"
