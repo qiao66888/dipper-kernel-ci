@@ -94,18 +94,24 @@ jobs:
       - name: configure
         run: |
           cd "$KROOT"
+          DEF="${{ inputs.defconfig }}"
           if [ -f "$GITHUB_WORKSPACE/device_config" ]; then
             cp "$GITHUB_WORKSPACE/device_config" ./device_config
-            echo "device_config copied"
           fi
-          DEF="${{ inputs.defconfig }}"
-          if [ "$DEF" = "device_config" ] && [ ! -f ./device_config ]; then
+          if [ "$DEF" = "device_config" ] && [ -f ./device_config ]; then
+            mkdir -p out
+            cp ./device_config out/.config
+            # clang 下 stack protector strong 的探测在本树会误报，先关掉
+            scripts/config --file out/.config -d CC_STACKPROTECTOR_STRONG || true
+            echo "use device_config (CC_STACKPROTECTOR_STRONG off)"
+          else
             DEF=dipper_defconfig
+            echo "use $DEF"
           fi
-          echo "using $DEF"
           make O=out ARCH=arm64 CC="${CLANG_BIN:-clang}" \
                CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-               "$DEF"
+               olddefconfig
+          grep -E "^CONFIG_(LOCALVERSION|BPF_JIT_ALWAYS_ON|CC_STACKPROTECTOR)" out/.config | head -5
 
       - name: build kernel
         run: |
