@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
-            lz4 dtc zip unzip cpio kmod python3 curl wget git zstd \
+            lz4 device-tree-compiler zip unzip cpio kmod python3 curl wget git zstd \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
       - name: fetch kernel source
