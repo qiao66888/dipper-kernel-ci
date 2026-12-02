@@ -62,15 +62,14 @@ jobs:
             echo "no patch file"
           fi
 
-      - name: install Proton Clang (with Polly)
+      - name: install clang
         run: |
           cd "$RUNNER_TEMP"
           TAG="${{ inputs.clang_version }}"
           ok=0
           for u in \
             "https://github.com/kdrag0n/proton-clang/releases/download/${TAG}/proton-clang-${TAG}.tar.zst" \
-            "https://github.com/Proton-Clang/proton-clang/releases/download/${TAG}/proton-clang-${TAG}.tar.zst" \
-            "https://github.com/xiaomi-mt6765-devs/proton-clang/releases/download/${TAG}/proton-clang-${TAG}.tar.zst" ; do
+            "https://github.com/Proton-Clang/proton-clang/releases/download/${TAG}/proton-clang-${TAG}.tar.zst" ; do
             echo "try $u"
             if curl -fL --retry 2 -o pc.tar.zst "$u"; then ok=1; break; fi
           done
@@ -78,12 +77,13 @@ jobs:
             mkdir -p clang
             tar -I zstd -xf pc.tar.zst -C clang --strip-components=1
             echo "$PWD/clang/bin" >> "$GITHUB_PATH"
-            echo "KEYS=$PWD/clang" >> "$GITHUB_ENV"
+            echo "CLANG_BIN=clang" >> "$GITHUB_ENV"
           else
-            echo "proton clang unavailable, fallback to clang-18"
-            sudo apt-get install -y clang-18 lld-18
+            echo "proton clang unavailable -> apt clang-14"
+            sudo apt-get install -y clang-14 lld-14 llvm-14
+            echo "CLANG_BIN=clang-14" >> "$GITHUB_ENV"
           fi
-          (clang --version || clang-18 --version) | head -2
+          (clang --version || clang-14 --version) | head -2
 
       - name: fetch stock boot.img and split
         run: |
@@ -103,14 +103,14 @@ jobs:
             DEF=dipper_defconfig
           fi
           echo "using $DEF"
-          make O=out ARCH=arm64 CC=clang \
+          make O=out ARCH=arm64 CC="${CLANG_BIN:-clang}" \
                CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
                "$DEF"
 
       - name: build kernel
         run: |
           cd "$KROOT"
-          make -j"$(nproc)" O=out ARCH=arm64 CC=clang \
+          make -j"$(nproc)" O=out ARCH=arm64 CC="${CLANG_BIN:-clang}" \
             CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             KBUILD_BUILD_USER=gha KBUILD_BUILD_HOST=gha \
             KCFLAGS="-Wno-error" 2>&1 | tail -80
