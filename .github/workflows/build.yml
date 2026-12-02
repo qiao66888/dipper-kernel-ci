@@ -4,21 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       kernel_src_url:
-        description: '内核源码压缩包 URL（zip/tar.gz，含 Makefile）'
+        description: "kernel source zip/tar.gz URL"
         required: true
-        default: ''
+        default: ""
       bootimg_url:
-        description: '原厂 boot.img URL（用来取 header/ramdisk/尾部 DTB）'
+        description: "stock boot.img URL"
         required: true
-        default: ''
+        default: ""
       defconfig:
-        description: 'defconfig 名称（默认用手机 /proc/config.gz）'
+        description: "defconfig name (device_config or dipper_defconfig)"
         required: false
-        default: 'device_config'
+        default: "device_config"
       clang_version:
-        description: 'Proton Clang 版本标签，如 r487747c / 18'
+        description: "Proton Clang tag"
         required: false
-        default: 'r487747c'
+        default: "r487747c"
 
 env:
   ARCH: arm64
@@ -27,132 +27,102 @@ env:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
-      - name: 准备基础依赖
+      - uses: actions/checkout@v4
+
+      - name: deps
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
-            lz4 dtc zip unzip cpio kmod python3 curl wget git \
+            lz4 dtc zip unzip cpio kmod python3 curl wget git zstd \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: 下载内核源码
+      - name: fetch kernel source
         run: |
-          mkdir -p $RUNNER_TEMP/k && cd $RUNNER_TEMP/k
-          wget -q "${{ github.event.inputs.kernel_src_url }}" -O src.pkg
+          mkdir -p "$RUNNER_TEMP/k"
+          cd "$RUNNER_TEMP/k"
+          curl -fL --retry 3 -o src.pkg "${{ inputs.kernel_src_url }}"
           case "$(file -b src.pkg)" in
             *Zip*) unzip -q src.pkg ;;
             *)     tar -xf src.pkg ;;
           esac
-          ls -d */ | head -3
-          cd */
-          echo "KROOT=$PWD" >> $GITHUB_ENV
-          head -4 Makefile
+          ROOT=$(find . -maxdepth 1 -mindepth 1 -type d | head -1)
+          echo "KROOT=$PWD/$ROOT" >> "$GITHUB_ENV"
+          head -4 "$PWD/$ROOT/Makefile"
 
-      - name: 打本地补丁（可选）
+      - name: apply local fixes
         run: |
           cd "$KROOT"
-          P="$GITHUB_WORKSPACE/dipper-fixes.patch"
-          if [ -f "$P" ]; then
-            echo "applying $P"
-            patch -p0 --forward < "$P" || patch -p1 --forward < "$P" || true
+          if [ -f "$GITHUB_WORKSPACE/dipper-fixes.patch" ]; then
+            patch -p0 --forward < "$GITHUB_WORKSPACE/dipper-fixes.patch" || \
+            patch -p1 --forward < "$GITHUB_WORKSPACE/dipper-fixes.patch" || true
+            echo "patched"
           else
-            echo "no dipper-fixes.patch, skip"
+            echo "no patch file"
           fi
 
-      - name: 安装 Proton Clang（带 Polly）
+      - name: install Proton Clang (with Polly)
         run: |
-          cd $RUNNER_TEMP
-          # Proton Clang 常见发布地址（任一可用即可）
+          cd "$RUNNER_TEMP"
+          TAG="${{ inputs.clang_version }}"
+          ok=0
           for u in \
-            "https://github.com/kdrag0n/proton-clang/releases/download/${CLANG_TAG:-${{ github.event.inputs.clang_version }}}/proton-clang-${CLANG_TAG:-${{ github.event.inputs.clang_version }}}.tar.zst" \
-            "https://github.com/Proton-Clang/proton-clang/releases/download/${CLANG_TAG:-${{ github.event.inputs.clang_version }}}/proton-clang-${CLANG_TAG:-${{ github.event.inputs.clang_version }}}.tar.zst" ; do
-            echo "try $u"; if curl -fL --retry 3 -o pc.tar.zst "$u"; then break; fi
+            "https://github.com/kdrag0n/proton-clang/releases/download/${TAG}/proton-clang-${TAG}.tar.zst" \
+            "https://github.com/Proton-Clang/proton-clang/releases/download/${TAG}/proton-clang-${TAG}.tar.zst" \
+            "https://github.com/xiaomi-mt6765-devs/proton-clang/releases/download/${TAG}/proton-clang-${TAG}.tar.zst" ; do
+            echo "try $u"
+            if curl -fL --retry 2 -o pc.tar.zst "$u"; then ok=1; break; fi
           done
-          if [ -f pc.tar.zst ]; then
-            sudo apt-get install -y zstd
-            mkdir -p clang && tar -I zstd -xf pc.tar.zst -C clang --strip-components=1
-            echo "$PWD/clang/bin" >> $GITHUB_PATH
-            echo "TC=$PWD/clang" >> $GITHUB_ENV
+          if [ "$ok" = "1" ]; then
+            mkdir -p clang
+            tar -I zstd -xf pc.tar.zst -C clang --strip-components=1
+            echo "$PWD/clang/bin" >> "$GITHUB_PATH"
+            echo "KEYS=$PWD/clang" >> "$GITHUB_ENV"
           else
-            echo "Proton Clang 下载失败，退回发行版 clang-18"
+            echo "proton clang unavailable, fallback to clang-18"
             sudo apt-get install -y clang-18 lld-18
-            echo "TC=/usr" >> $GITHUB_ENV
           fi
-          clang --version | head -2 || clang-18 --version | head -2
+          (clang --version || clang-18 --version) | head -2
 
-      - name: 下载原厂 boot.img 并拆分
+      - name: fetch stock boot.img and split
         run: |
-          cd $RUNNER_TEMP
-          wget -q "${{ github.event.inputs.bootimg_url }}" -O boot_orig.img
-          cat > bootimg.py <<'PY'
-import os, struct, sys
-def rd(p):
-    return open(p,'rb').read()
-def parse(b):
-    u = lambda o: struct.unpack('<I', b[o:o+4])[0]
-    return dict(ksize=u(0x08), rsize=u(0x10), ssize=u(0x18), page=u(0x24), hver=u(0x28))
-def align(n,p): return (n+p-1)//p*p
-def split(path,out):
-    b=rd(path); h=parse(b); p=h['page']; os.makedirs(out,exist_ok=True)
-    off=p; k=b[off:off+h['ksize']]; off=align(off+h['ksize'],p)
-    r=b[off:off+h['rsize']]; off=align(off+h['rsize'],p)
-    s=b[off:off+h['ssize']]
-    open(f'{out}/header.bin','wb').write(b[:p])
-    open(f'{out}/kernel.bin','wb').write(k)
-    open(f'{out}/ramdisk.bin','wb').write(r)
-    open(f'{out}/second.bin','wb').write(s)
-    idx=k.find(b'\xd0\x0d\xfe\xed',100)
-    gz,dt=(k,b'') if idx<0 else (k[:idx],k[idx:])
-    open(f'{out}/Image_orig.gz','wb').write(gz)
-    open(f'{out}/appended_dtb.bin','wb').write(dt)
-    print('page',p,'ramdisk',len(r),'dtb',len(dt))
-def pack(boot,outdir,newgz,out):
-    orig=rd(boot); h=parse(orig); p=h['page']
-    hdr=bytearray(orig[:p]); dt=rd(f'{outdir}/appended_dtb.bin')
-    k=rd(newgz)+dt
-    struct.pack_into('<I',hdr,0x08,len(k))
-    b=bytearray(hdr)+k+b'\0'*(align(len(k),p)-len(k))
-    r=rd(f'{outdir}/ramdisk.bin'); b+=r+b'\0'*(align(len(r),p)-len(r))
-    s=rd(f'{outdir}/second.bin')
-    if s: b+=s+b'\0'*(align(len(s),p)-len(s))
-    open(out,'wb').write(bytes(b)); print('wrote',out,len(b))
-if sys.argv[1]=='split': split(sys.argv[2],sys.argv[3])
-else: pack(sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5])
-PY
-          python3 bootimg.py split boot_orig.img $RUNNER_TEMP/bs
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 -o boot_orig.img "${{ inputs.bootimg_url }}"
+          python3 "$GITHUB_WORKSPACE/tools/bootimg.py" split boot_orig.img "$RUNNER_TEMP/bs"
 
-      - name: 配置内核
+      - name: configure
         run: |
           cd "$KROOT"
           if [ -f "$GITHUB_WORKSPACE/device_config" ]; then
-            cp "$GITHUB_WORKSPACE/device_config" "$KROOT/device_config"
-            echo "已把仓库里的 device_config 放进源码根"
+            cp "$GITHUB_WORKSPACE/device_config" ./device_config
+            echo "device_config copied"
           fi
-          DEF="${{ github.event.inputs.defconfig }}"
-          if [ "$DEF" = "device_config" ]; then
-            echo "请把手机 /proc/config.gz 解压成 device_config 放进源码根目录，或改用 defconfig 名称"
-            ls device_config 2>/dev/null || DEF=dipper_defconfig
+          DEF="${{ inputs.defconfig }}"
+          if [ "$DEF" = "device_config" ] && [ ! -f ./device_config ]; then
+            DEF=dipper_defconfig
           fi
+          echo "using $DEF"
           make O=out ARCH=arm64 CC=clang \
                CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
                "$DEF"
 
-      - name: 编译内核
+      - name: build kernel
         run: |
           cd "$KROOT"
           make -j"$(nproc)" O=out ARCH=arm64 CC=clang \
             CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             KBUILD_BUILD_USER=gha KBUILD_BUILD_HOST=gha \
-            KCFLAGS="-Wno-error" 2>&1 | tail -60
+            KCFLAGS="-Wno-error" 2>&1 | tail -80
           ls -l out/arch/arm64/boot/Image.gz
 
-      - name: 打包 boot.img
+      - name: pack boot.img
         run: |
-          python3 $RUNNER_TEMP/bootimg.py pack $RUNNER_TEMP/boot_orig.img $RUNNER_TEMP/bs \
-            "$KROOT/out/arch/arm64/boot/Image.gz" $RUNNER_TEMP/boot_new.img
+          python3 "$GITHUB_WORKSPACE/tools/bootimg.py" pack \
+            "$RUNNER_TEMP/boot_orig.img" "$RUNNER_TEMP/bs" \
+            "$KROOT/out/arch/arm64/boot/Image.gz" "$RUNNER_TEMP/boot_new.img"
 
-      - name: 上传产物
+      - name: upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: kernel-boot-img
