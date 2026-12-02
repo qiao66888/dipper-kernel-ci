@@ -119,7 +119,7 @@ jobs:
           make -j"$(nproc)" O=out ARCH=arm64 CC="${CLANG_BIN:-clang}" \
             CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             KBUILD_BUILD_USER=gha KBUILD_BUILD_HOST=gha \
-            KCFLAGS="-Wno-error" 2>&1 | tail -80
+            KCFLAGS="-Wno-error -Wno-error=strict-prototypes" 2>&1 | tail -80
           ls -l out/arch/arm64/boot/Image.gz
 
       - name: pack boot.img

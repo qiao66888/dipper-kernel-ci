@@ -234,7 +234,7 @@
  		}
  
  		/* Values from OPP framework are offset by 1 */
---- /dev/null	2026-12-02 21:01:12.960000000 +0800
+--- /dev/null	2026-12-02 21:08:07.968000000 +0800
 +++ /root/ksrc/kernel_xiaomi_dipper_bpf5.4-bpf-5.4/arch/arm64/lib/lshrti3.S	2026-12-02 19:17:30.937903200 +0800
 @@ -0,0 +1,23 @@
 +/*
